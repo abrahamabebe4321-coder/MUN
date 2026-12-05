@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-Remove the first page from every PDF in a folder.
+Remove the first page from every PDF in a folder, including PDFs inside its
+subfolders (any depth).
 
-Your originals are never changed. The trimmed copies are saved, with the same
-file names, in a new subfolder called "First page removed".
+Your originals are never changed. The trimmed copies go in a new folder next to
+the one you pick, with the same subfolders and file names. For example, picking
+  Downloads\\papers
+saves the copies to
+  Downloads\\papers (first page removed)
 
 Setup (once):   py -m pip install pypdf
 Run:            py remove_first_page.py "C:\\path\\to\\folder"
@@ -17,7 +21,7 @@ try:
 except ImportError:
     sys.exit("Missing dependency. Run:  py -m pip install pypdf")
 
-OUTPUT_FOLDER = "First page removed"
+OLD_OUTPUT_FOLDER = "First page removed"  # made by the earlier version; never re-processed
 
 
 def choose_folder():
@@ -58,22 +62,31 @@ def main():
     if not str(folder) or not folder.is_dir():
         sys.exit(f"Not a folder: {folder}")
 
-    pdfs = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
+    folder = folder.resolve()
+    out_dir = folder.parent / f"{folder.name} (first page removed)"
+    pdfs = sorted(
+        p for p in folder.rglob("*")
+        if p.is_file() and p.suffix.lower() == ".pdf"
+        and OLD_OUTPUT_FOLDER not in p.relative_to(folder).parts
+    )
     if not pdfs:
-        sys.exit(f"No PDFs found in {folder}")
+        sys.exit(f"No PDFs found in {folder} or its subfolders")
 
-    out_dir = folder / OUTPUT_FOLDER
-    out_dir.mkdir(exist_ok=True)
-    print(f"Removing the first page from {len(pdfs)} PDF(s) in {folder}\n")
+    print(f"Removing the first page from {len(pdfs)} PDF(s) in {folder}")
+    print(f"Saving copies to {out_dir}\n")
 
     done = failed = 0
-    for pdf in pdfs:
+    width = len(str(len(pdfs)))
+    for i, pdf in enumerate(pdfs, 1):
+        rel = pdf.relative_to(folder)
+        dst = out_dir / rel
         try:
-            left = remove_first_page(pdf, out_dir / pdf.name)
-            print(f"  OK       {pdf.name}  ({left} page{'s' if left != 1 else ''} left)")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            left = remove_first_page(pdf, dst)
+            print(f"  [{i:>{width}}/{len(pdfs)}] OK       {rel}  ({left} page{'s' if left != 1 else ''} left)")
             done += 1
         except Exception as e:
-            print(f"  SKIPPED  {pdf.name}: {e}")
+            print(f"  [{i:>{width}}/{len(pdfs)}] SKIPPED  {rel}: {e}")
             failed += 1
 
     print(f"\nDone: {done} saved to \"{out_dir}\"" + (f", {failed} skipped" if failed else ""))
