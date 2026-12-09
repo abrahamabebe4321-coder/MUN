@@ -44,6 +44,15 @@ On macOS/Linux, `--interval 0.3` makes it check more often (Windows doesn't need
 
 ## Start it automatically at login
 
+**Easiest (Windows and macOS):** one command installs what's needed, sets it to start at
+every login, and starts it now. Run it again after moving or updating the file.
+```bash
+py spotify_ad_muter.py --install
+```
+On a Mac use `python3` instead of `py`. Undo with `--uninstall`.
+
+Or set it up by hand:
+
 **Windows:** rename the file to `spotify_ad_muter.pyw` (runs with no console window),
 press `Win+R`, type `shell:startup`, and put a shortcut to the `.pyw` file in that folder.
 If you'd prefer a standalone `.exe`:

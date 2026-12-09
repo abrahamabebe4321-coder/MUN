@@ -4,11 +4,13 @@ Spotify Ad Muter: mutes Spotify, and only Spotify, while an ad is playing,
 then unmutes it when the music comes back. Everything else on your computer
 keeps its sound.
 
-Run it and leave it running:
-    python spotify_ad_muter.py
+Easiest: set it up to start at every login (Windows and macOS):
+    py spotify_ad_muter.py --install         (Windows)
+    python3 spotify_ad_muter.py --install    (macOS)
+Undo with --uninstall. Or just run it without --install and leave it running.
 
 Requirements
-  Windows: pip install pycaw
+  Windows: pycaw (--install installs it for you)
   macOS:   nothing extra
   Linux:   pactl (PulseAudio or PipeWire) and one of playerctl / gdbus / dbus-send
 """
@@ -283,7 +285,8 @@ class Controller:
     """Mutes on the first sign of an ad, unmutes when it's over."""
 
     def __init__(self, backend):
-        self.backend, self.muted = backend, False
+        # None = unknown: Spotify may still be muted from a run that was cut off mid-ad
+        self.backend, self.muted = backend, None
 
     def update(self, ad):
         if ad:
@@ -291,6 +294,9 @@ class Controller:
             if not self.muted:
                 self.muted = True
                 log("Ad detected: Spotify muted")
+        elif self.muted is None:
+            self.backend.unmute()  # first song seen: make sure nothing is left muted
+            self.muted = False
         elif self.muted:
             self.backend.unmute()
             self.muted = False
@@ -319,12 +325,132 @@ def pick_backend():
     return LinuxBackend()
 
 
+# --------------------------------------------------------------------------
+# --install / --uninstall: start automatically at login (Windows and macOS)
+# --------------------------------------------------------------------------
+SCRIPT = os.path.abspath(__file__)
+WIN_SHORTCUT = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows",
+                            "Start Menu", "Programs", "Startup", "Spotify Ad Muter.lnk")
+MAC_LABEL = "local.spotify-ad-muter"
+MAC_PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{MAC_LABEL}.plist")
+MAC_LOG = os.path.expanduser("~/Library/Logs/spotify-ad-muter.log")
+
+
+def stop_other_copies():
+    """Stop any other running copy of this script (e.g. an older version)."""
+    if sys.platform.startswith("win"):
+        import psutil
+        me = psutil.Process()
+        skip = {me.pid} | {p.pid for p in me.parents()}
+        for p in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                if (p.info["pid"] not in skip
+                        and (p.info["name"] or "").lower().startswith("py")
+                        and any("spotify_ad_muter" in a for a in p.info["cmdline"] or [])):
+                    p.kill()
+            except Exception:
+                pass
+    else:
+        skip = {str(os.getpid()), str(os.getppid())}
+        for pid in run(["pgrep", "-f", "spotify_ad_muter"]).split():
+            if pid not in skip:
+                try:
+                    os.kill(int(pid), signal.SIGTERM)
+                except Exception:
+                    pass
+
+
+def install():
+    if sys.platform.startswith("win"):
+        print("1/3  Installing pycaw (the library that controls the volume mixer)...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet",
+                        "--disable-pip-version-check", "--upgrade", "pycaw"], check=True)
+        import importlib
+        importlib.invalidate_caches()
+        stop_other_copies()
+
+        print("2/3  Making it start when you log in...")
+        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.exists(pythonw):
+            pythonw = sys.executable  # works, but shows a console window
+        ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SAM_LINK);"
+              "$s.TargetPath = $env:SAM_TARGET;"
+              "$s.Arguments = '\"' + $env:SAM_SCRIPT + '\"';"
+              "$s.WorkingDirectory = $env:SAM_DIR;"
+              "$s.Save()")
+        subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                       check=True, env={**os.environ, "SAM_LINK": WIN_SHORTCUT, "SAM_TARGET": pythonw,
+                                        "SAM_SCRIPT": SCRIPT, "SAM_DIR": os.path.dirname(SCRIPT)})
+
+        print("3/3  Starting it now in the background...")
+        # Opening the shortcut through Explorer launches it independently of this window.
+        subprocess.Popen(["explorer.exe", WIN_SHORTCUT])
+        time.sleep(3)
+        import psutil
+        running = any(
+            "spotify_ad_muter" in " ".join(p.info["cmdline"] or [])
+            and (p.info["name"] or "").lower() == os.path.basename(pythonw).lower()
+            for p in psutil.process_iter(["name", "cmdline"]))
+        print("\nDone! The ad muter is running and will start every time you log in."
+              if running else
+              "\nInstalled, but it didn't start yet. Restart your laptop and it will start on its own.")
+
+    elif sys.platform == "darwin":
+        print("1/2  Making it start when you log in...")
+        stop_other_copies()
+        os.makedirs(os.path.dirname(MAC_PLIST), exist_ok=True)
+        os.makedirs(os.path.dirname(MAC_LOG), exist_ok=True)
+        import plistlib
+        with open(MAC_PLIST, "wb") as f:
+            plistlib.dump({"Label": MAC_LABEL,
+                           "ProgramArguments": [sys.executable, SCRIPT],
+                           "RunAtLoad": True,
+                           "StandardOutPath": MAC_LOG,
+                           "StandardErrorPath": MAC_LOG}, f)
+        print("2/2  Starting it now in the background...")
+        domain = f"gui/{os.getuid()}"
+        run(["launchctl", "bootout", domain, MAC_PLIST])  # stop an older copy if loaded
+        if subprocess.run(["launchctl", "bootstrap", domain, MAC_PLIST]).returncode != 0:
+            subprocess.run(["launchctl", "load", "-w", MAC_PLIST])
+        print("\nDone! The ad muter is running and will start every time you log in.\n"
+              "When a message asks to let Python control Spotify, click OK.")
+    else:
+        sys.exit("--install is for Windows and macOS. On Linux, add it to your desktop's autostart.")
+
+
+def uninstall():
+    if sys.platform.startswith("win"):
+        if os.path.exists(WIN_SHORTCUT):
+            os.remove(WIN_SHORTCUT)
+        stop_other_copies()
+        try:
+            WindowsBackend().unmute()
+        except BaseException:
+            pass
+    elif sys.platform == "darwin":
+        run(["launchctl", "bootout", f"gui/{os.getuid()}", MAC_PLIST])
+        if os.path.exists(MAC_PLIST):
+            os.remove(MAC_PLIST)
+        stop_other_copies()
+    else:
+        sys.exit("--uninstall is for Windows and macOS.")
+    print("Removed. The ad muter has stopped and won't start at login any more.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Mute Spotify (only Spotify) during ads.")
+    parser.add_argument("--install", action="store_true",
+                        help="Windows/macOS: start automatically at login, and start now")
+    parser.add_argument("--uninstall", action="store_true",
+                        help="Windows/macOS: stop it and remove it from login")
     parser.add_argument("--interval", type=float, default=0.5,
                         help="macOS/Linux: seconds between checks (default 0.5). "
                              "Windows reacts instantly and ignores this.")
     args = parser.parse_args()
+    if args.install:
+        return install()
+    if args.uninstall:
+        return uninstall()
 
     backend = pick_backend()
     controller = Controller(backend)
